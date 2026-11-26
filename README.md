@@ -128,5 +128,6 @@ The init can handle the following signals:
 - [x] supervisor must create an up file in /var/log/services/
 - [x] sim-init must read just a service name list, all services are to be defined in /etc/services/<service>/
 - [ ] supervisor must have the option to read a configuration file for it instead of receiving configuration flags
+    - [ ] supervisor has an error it must be able to parse deps before or after "-o" flag
 - [ ] supervisor config file must be able to state a dependency list
 - [ ] fix strcat, change to snprintf

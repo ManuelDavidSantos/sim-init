@@ -181,22 +181,30 @@ int main(int argc, char *argv[], char *envp[]){
   int one_shot = 0;
   int parse_deps = 0;
 
-  if(argc == 4 && strcmp(argv[3], "-o") == 0){
-    one_shot = 1;
+  // Get opts !!
+  int opt; 
+  while((opt = getopt(argc,argv,"od")) != -1){
+    switch(opt){
+      case 'o':{
+        one_shot = 1;
+        break;
+      }
+      case 'd':{
+        parse_deps = 1;
+        break;
+      }
+      default:{
+        fprintf(stderr,"Unknown option %s\n",argv[optind-1]);
+        return 1;
+        break;
+      }
+    }
   }
 
-  if(argc >= 6 && strcmp(argv[4], "-d") == 0){
-    parse_deps = 1;
-    int all_up = 1;
-    int i = 0;
-    while(i + 5< argc){
-      if(check_service_status(argv[i+5]) == 1){
-        all_up = 0;
-      }
-      i++;
+  if(parse_deps){
+    for (int i = optind; i < argc; i++) {
+      check_service_status(argv[i]);
     }
-    printf("Dependencies not up yet\n");
-    return 1;
   }
 
   //step 1
