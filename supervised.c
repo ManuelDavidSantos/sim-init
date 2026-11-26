@@ -160,6 +160,18 @@ int run_service(char *argv[]){
   return -1;
 }
 
+int check_service_status(char *argv){
+  char srv_path[256]="/var/log/services/";
+  strcat(srv_path,argv);
+  strcat(srv_path,"/up");
+  struct stat st = {0};
+  if(stat(srv_path, &st) == -1){
+     return 1;
+  }else{
+    return 0;
+  }
+}
+
 int main(int argc, char *argv[], char *envp[]){
   if(argc < 3){
     perror("Not enough arguments provided\n");
@@ -167,9 +179,24 @@ int main(int argc, char *argv[], char *envp[]){
   }
   
   int one_shot = 0;
+  int parse_deps = 0;
 
-  if(argc == 4 && *argv[3] == 'o'){
+  if(argc == 4 && strcmp(argv[3], "-o") == 0){
     one_shot = 1;
+  }
+
+  if(argc >= 6 && strcmp(argv[4], "-d") == 0){
+    parse_deps = 1;
+    int all_up = 1;
+    int i = 0;
+    while(i + 5< argc){
+      if(check_service_status(argv[i+5]) == 1){
+        all_up = 0;
+      }
+      i++;
+    }
+    printf("Dependencies not up yet\n");
+    return 1;
   }
 
   //step 1
