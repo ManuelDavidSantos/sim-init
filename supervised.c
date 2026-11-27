@@ -54,10 +54,10 @@ void sigusr_handler(int signum){
   kill_signal_received = 1;
 }
 
-int set_service_state_down(char *argv[]){
+int set_service_state_down(char *argv[], int optind){
   
   char srv_path[256]="/var/log/services/";
-  strcat(srv_path, argv[2]);
+  strcat(srv_path, argv[optind + 1]);
 
   struct stat st = {0};
   if(stat(srv_path, &st) == -1){
@@ -80,10 +80,10 @@ int set_service_state_down(char *argv[]){
 
 }
 
-int set_service_state_up(char *argv[]){
+int set_service_state_up(char *argv[], int optind){
   
   char srv_path[256]="/var/log/services/";
-  strcat(srv_path, argv[2]);
+  strcat(srv_path, argv[optind + 1]);
 
   struct stat st = {0};
   if(stat(srv_path, &st) == -1){
@@ -104,10 +104,10 @@ int set_service_state_up(char *argv[]){
 /*
 Opens the /var/log/services/<service>/log file to redirect output and errors into
 */
-int open_log(char *argv[]){
+int open_log(char *argv[],int optind){
   
   char log_path[256]="/var/log/services/";
-  strcat(log_path, argv[2]);
+  strcat(log_path, argv[optind + 1]);
 
   struct stat st = {0};
   if(stat(log_path, &st) == -1){
@@ -126,7 +126,7 @@ int open_log(char *argv[]){
   return 0;
 }
 
-int run_service(char *argv[]){
+int run_service(char *argv[],int optind){
   pid_t mypid = fork();
 
   if(mypid < 0){
@@ -137,10 +137,10 @@ int run_service(char *argv[]){
     
     setpgid(0,0);
 
-    open_log(argv);
+    open_log(argv,optind);
 
     char * args[] = {
-      argv[1],
+      argv[optind],
       NULL
     };
 
@@ -148,7 +148,7 @@ int run_service(char *argv[]){
     sigfillset(&all);
     sigprocmask(SIG_UNBLOCK, &all, NULL);
 
-    if(execvp(argv[1], args) < 0){
+    if(execvp(argv[optind], args) < 0){
       return -1;
     }
   }
@@ -180,7 +180,7 @@ int main(int argc, char *argv[], char *envp[]){
   
   int one_shot = 0;
   int parse_deps = 0;
-
+  int path_i = 0;
   // Get opts !!
   int opt; 
   while((opt = getopt(argc,argv,"od")) != -1){
@@ -200,13 +200,18 @@ int main(int argc, char *argv[], char *envp[]){
       }
     }
   }
-
+  /*
+  supervised /path/to/file file
+  supervised -o /path/to/file file
+  supervised -d /path/to/file file dep1 dep2
+  supervised -o -d /path/to/file file dep1 dep2 dep3
+  */
   if(parse_deps){
-    for (int i = optind; i < argc; i++) {
+    path_i = optind;
+    for (int i = optind + 2; i < argc; i++) {
       check_service_status(argv[i]);
     }
   }
-
   //step 1
   
   if (prctl(PR_SET_CHILD_SUBREAPER, 1) == -1) {
@@ -232,9 +237,9 @@ int main(int argc, char *argv[], char *envp[]){
   
   //step 2
 
-  int childpid = run_service(argv);
+  int childpid = run_service(argv,optind);
   
-  if(set_service_state_up(argv) == -1){
+  if(set_service_state_up(argv,optind) == -1){
     perror("Failed to set service state\n");
     exit(1);
   }
@@ -277,7 +282,7 @@ int main(int argc, char *argv[], char *envp[]){
   pid_t cpid;
   while(kill_signal_received == 0){
     if(service_returned_unexpectedly == 1 && one_shot == 0){
-      childpid = run_service(argv);
+      childpid = run_service(argv,optind);
       if(childpid == -1){
         perror("Failed to start service\n");
         exit(1);
@@ -305,7 +310,7 @@ int main(int argc, char *argv[], char *envp[]){
     */
   }
   
-  if(set_service_state_down(argv) == -1){
+  if(set_service_state_down(argv,optind) == -1){
     perror("Failed to set service state\n");
     exit(1);
   }

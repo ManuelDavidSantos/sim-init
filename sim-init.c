@@ -207,10 +207,9 @@ int main(int argc, char * argv[], char * envp[]){
   char svarg[MAXSVARGC][NAMESIZE];
   const int p_len_base = strlen(path);
 
+  // TODO: ADD PARAMS BEFORE PATH and NAME
   char * svargv[MAXSVARGC + 4] = {
     "supervised",
-    path,
-    name
   };
 
   while(cur != EOF){
@@ -218,7 +217,7 @@ int main(int argc, char * argv[], char * envp[]){
       if(cur == '\n'){
         skip = 0;
         while(svargc >= 0){
-          svargv[svargc + 3] = NULL;
+          svargv[svargc + 1] = NULL;
           svargc--;
         }
         svargc = 0;
@@ -237,15 +236,19 @@ int main(int argc, char * argv[], char * envp[]){
 
         strcat(path,name);
         for(int i = 0; i<svargc; i++){
-          svargv[i + 3] = svarg[i];
+          svargv[i + 1] = svarg[i];
           //printf("%s\n",svarg[i]);
         }
+        svargv[svargc]=path;
+        svargv[svargc + 1] = name;
 
         run_sproc(svargv);
         while(svargc >= 0){
-          svargv[svargc + 3] = NULL;
+          svargv[svargc + 1] = NULL;
           svargc--;
         }
+        svargv[svargc] = NULL;
+        svargv[svargc + 1] = NULL;
         svargc = 0;
         arg_len = 0;
         nameflag = 0;
