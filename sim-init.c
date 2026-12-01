@@ -15,6 +15,7 @@
 
 #define NAMESIZE 1024
 #define PATHSIZE 1024
+#define LINESIZE 1024
 #define MAXSVARGC 10
 #define SERVICE_PATH "/etc/service/"
 volatile sig_atomic_t pwroff = 0;
@@ -161,6 +162,7 @@ int power_off(pid_t *list, int len, char  * envp[], int do_reboot){
   return 0;
 }
 
+
 int main(int argc, char * argv[], char * envp[]){
   
   pid_t my_pid = getpid();
@@ -195,118 +197,109 @@ int main(int argc, char * argv[], char * envp[]){
     return 1;
   }
 
-  int n_len = 0;
+  int cur = 1;
   int errlog = 0;
-  int svargc = 0;
-  int arg_len = 0;
+  int line_size = 0;
   int nameflag = 0;
-  int skip = 0;
-  int cur = fgetc(fd);
+  int svargc = 0;
+  char *token;
+  char line[LINESIZE];
   char name[NAMESIZE];
   char path[PATHSIZE] = SERVICE_PATH;
   char svarg[MAXSVARGC][NAMESIZE];
-  const int p_len_base = strlen(path);
+  const char *delims = " ";
 
   // TODO: ADD PARAMS BEFORE PATH and NAME
   char * svargv[MAXSVARGC + 4] = {
     "supervised",
   };
-
+ 
+  /*
+    Obtengo 1 linea, la guardo en line, agrego '\0' al final
+    Parseo la linea, token por token separando segun ' '
+    El primer token es name, el resto son argumentos
+    Los argumentos se guardan en svarg[i][j]
+    Cuando token llega a NULL es porque termine de parsear
+    Entonces agrego los svarg a svargv desde la posicion 1 hasta svargc + 1,
+    luego agrego path y name
+  */
   while(cur != EOF){
-    if(skip == 1){
-      if(cur == '\n'){
-        skip = 0;
-        while(svargc >= 0){
-          svargv[svargc + 1] = NULL;
-          svargc--;
-        }
-        svargc = 0;
-        arg_len = 0;
-        nameflag = 0;
-        while(n_len >= 0){
-          name[n_len] = '\0';
-          path[n_len+p_len_base] = '\0';
-          n_len--;
-        }
-        n_len = 0;
-      }
-    }else{
-      if(cur == '\n'){
-        if(nameflag==1) svargc++;
-
-        strcat(path,name);
-        for(int i = 0; i<svargc; i++){
-          svargv[i + 1] = svarg[i];
-          //printf("%s\n",svarg[i]);
-        }
-        svargv[svargc]=path;
-        svargv[svargc + 1] = name;
-
-        run_sproc(svargv);
-        while(svargc >= 0){
-          svargv[svargc + 1] = NULL;
-          svargc--;
-        }
-        svargv[svargc] = NULL;
-        svargv[svargc + 1] = NULL;
-        svargc = 0;
-        arg_len = 0;
-        nameflag = 0;
-        while(n_len >= 0){
-          name[n_len] = '\0';
-          path[n_len+p_len_base] = '\0';
-          n_len--;
-        }
-        n_len = 0;
-      }else{
-        if(cur != ' '){
-          if(svargc >= MAXSVARGC || arg_len+1>=NAMESIZE){
-            skip = 1;
-          }else{
-            if(nameflag == 1 && svargc < MAXSVARGC && arg_len+1<NAMESIZE){
-              svarg[svargc][arg_len] = cur;
-              svarg[svargc][arg_len+1]='\0';
-              arg_len++;
-            }else{
-              if(p_len_base+n_len+3 < PATHSIZE && n_len+1 < NAMESIZE ){
-                name[n_len] = cur;
-                name[n_len + 1] = '\0';
-                path[n_len+p_len_base] = cur;
-                path[n_len+p_len_base+1] = '/';
-                path[n_len+p_len_base+2] = '\0';
-                n_len = n_len + 1;
-              }else{
-                fprintf(stderr,"\nMaximum name size reached, exiting\n");
-                errlog = 1;
-                break; //sinful break
-                       // TODO:GREAT PLACE TO PANIC LAUNCH EMERGENCY SHELL
-              }
-            }
-          }
-        }else{
-          if(nameflag == 0){
-            nameflag = 1;
-          }else{
-            arg_len = 0;
-            svargc++;
-            if(svargc > MAXSVARGC){
-              fprintf(stderr,"WARNING: Argument count can't exceed %i\nProceeding to the next service\n",MAXSVARGC);
-              svargc--;
-              skip = 1;
-            }
-          }
-        }
-      }
-    }
+    
     cur = fgetc(fd);
+    if(cur != '\n' && cur != EOF){// READ UNTIL WE GET A LINE
+      if(line_size + 1 < LINESIZE){
+        line[line_size] = cur;
+        line[line_size + 1] = '\0';
+        line_size++;
+        //printf("%s\n",line);
+      }else{
+        // TODO: add error handling, should read until '\n' without saving
+        fprintf(stderr,"Line size maximum reached, skipping line\n");
+        errlog = 1;
+      }
+    }else{ // WE HAVE A LINE, NOW WE PARSE
+      /*
+      LINES LOOK LIKE: <service> [PARAM1] [PARAM2] ... [PARAMN]
+      <service>
+      <service> -o
+      <service> -o -d dep1 dep2 dep3
+      <service> -d dep1 dep2 dep3
+      */
+      if(line_size == 0){
+        if(cur == EOF){
+          // we reached the end of r0
+          break;
+        }else{
+          // we read an empty line, skipping
+          fprintf(stderr,"Empty read, skipping line\n");
+          errlog = 1;
+        }
+      }
+      token = strtok(line,delims);
+      while(!errlog && token != NULL){ // WE READ UNTIL END OF LINE
+
+        if(nameflag == 0){ // IF token is <service>
+          strncpy(name,token,NAMESIZE);
+          nameflag = 1;
+        }else{ // IF token is PARAM
+          if(svargc < MAXSVARGC){
+            strncpy(svarg[svargc],token,NAMESIZE);
+            svargc++;
+          }else{ // WE OVERFLOWED ARGUMENT COUNT in SVARGV
+            fprintf(stderr,"Error, max argument count reached, skipping line\n");
+            errlog = 1;
+          }
+        }
+        token = strtok(NULL,delims);
+
+      }
+      if(!errlog){
+        for(int i = 0; i < svargc; i++){
+          svargv[i + 1] = svarg[i];
+        }
+        strcat(path,name);
+        strcat(path,"/");
+        strcat(path,name);
+        svargv[svargc + 1] = path;
+        svargv[svargc + 2] = name;
+        run_sproc(svargv);
+      }
+      
+      svargc = 0;
+      for(int i = 1; i<MAXSVARGC + 4; i++){
+        svargv[i] = NULL;
+      }
+      nameflag = 0;
+      line_size = 0;
+      line[0] = '\0';
+      errlog = 0;
+      strcpy(path,SERVICE_PATH);
+    }
+  
   }
 
   fclose(fd);
 
-  // TODO: Add error handling for this case
-  if(errlog == 1){
-    printf("HA\n");
-  }
   // REAPER
   
   // Set up the SIGCHLD handler
