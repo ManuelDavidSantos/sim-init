@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <sys/prctl.h>
+#include <time.h>
 #include <unistd.h>
 #include "stddef.h"
 
@@ -34,20 +35,38 @@ Write to file if specified
 // USAGE
 // supervised [path/to/file] <file_name>
 volatile sig_atomic_t kill_signal_received = 0;
+volatile sig_atomic_t child_exit_status = 0;
 volatile sig_atomic_t service_returned_unexpectedly = 0;
 
+pid_t childpid;
+// TODO: differentiate CHILDPID from other PIDs reaped here since
+// we may reap helper processes but the main service might still be running so
+// we need to only set service_returned_unexpectedly if childpid was reaped
 void sigchld_handler(int signum){
   int saved_errno = errno;
-  
+  int status,aux_status;
+  pid_t pid;
   // Reap all available zombie children
-  while (waitpid(-1, NULL, WNOHANG) > 0) {
-      // Loop continues as long as there are children to reap
+  while ((pid = waitpid(-1, &aux_status, WNOHANG)) > 0) {
+    if(pid == childpid){
+      // Main service exited
+      status = aux_status;
+      if (WIFEXITED(status)) {
+        // Exited normally (e.g., bash script finished)
+        child_exit_status = WEXITSTATUS(status);
+      } else if (WIFSIGNALED(status)) {
+        // Killed by a signal (e.g., segfault, SIGKILL)
+        child_exit_status = 128 + WTERMSIG(status); // Standard bash convention
+      } else {
+        // Should not happen with WNOHANG, but just in case
+        child_exit_status = -1; 
+      }
+      service_returned_unexpectedly = 1;
+    }
   }
   
   // Restore errno
   errno = saved_errno;
-  
-  service_returned_unexpectedly = 1;
 }
 
 void sigusr_handler(int signum){
@@ -61,15 +80,13 @@ int set_service_state_down(char *argv[], int optnum){
 
   struct stat st = {0};
   if(stat(srv_path, &st) == -1){
-    if(mkdir(srv_path,0700) == -1){
-      return -1;
-    }
+    return -3;
   }
 
   strcat(srv_path,"/up");
  
   if(stat(srv_path, &st) == -1){
-    return -1;
+    return -2;
   } 
   
   if(remove(srv_path) != 0){
@@ -121,7 +138,8 @@ int open_log(char *argv[],int optnum){
   dup2(fd_null, STDIN);
   dup2(fd, STDERR);
   dup2(fd, STDOUT);
-  
+  close(fd_null);
+  close(fd);
   return 0;
 }
 
@@ -148,7 +166,7 @@ int run_service(char *argv[],int optnum){
     sigprocmask(SIG_UNBLOCK, &all, NULL);
 
     if(execvp(argv[optnum], args) < 0){
-      return -1;
+      _exit(1);
     }
   }
   if(mypid > 0){
@@ -206,14 +224,23 @@ int main(int argc, char *argv[], char *envp[]){
   supervised -o -d dep1 dep2 dep3 /path/to/file file
   */
   path_i = optind;
+  int timeout = 0;
+  struct timespec required;
+  required.tv_nsec = 500000000;
+  required.tv_sec = 0;
   if(parse_deps){
     path_i = argc - 2;
     for (int i = optind; i < argc - 2; i++) {
-      if(check_service_status(argv[i])){
-        printf("[ %s ] UP\n",argv[i]);
-      }else{
-        printf("[ %s ] DOWN\n",argv[i]);
-
+      timeout = 0;
+      // check_service_status returns 1 if stat failed at the service directory or at the up
+      // this may fail if the dependency doesn't exist or doesn't have a directory created in var/log/service/
+      while(check_service_status(argv[i]) == 1){
+        nanosleep(&required, NULL);
+        timeout++;
+        if(timeout >= 5){
+          fprintf(stderr,"[ %s ] Service dependency wait timedout\n",argv[i]);
+          exit(1);
+        }
       }
     }
   }
@@ -244,7 +271,7 @@ int main(int argc, char *argv[], char *envp[]){
   
   // TODO: add up down handling here, we should correctly set the service down before rerunning it in case we fail and the up file is still existing
 
-  int childpid = run_service(argv,path_i);
+  childpid = run_service(argv,path_i);
 
   if(childpid == -1){
     perror("Failed to start service\n");
@@ -255,10 +282,13 @@ int main(int argc, char *argv[], char *envp[]){
   if(set_service_state_up(argv,path_i) == -1){
     perror("Failed to set service state\n");
     exit(1);
+  }else{
+    // TODO: Also print timestamp
+    printf("[ %s ] UP\n",argv[path_i + 1]);
   }
   
   struct sigaction susr1,schld;
- 
+
   memset(&susr1, 0, sizeof(susr1));
   susr1.sa_handler = sigusr_handler;
   sigemptyset(&susr1.sa_mask);
@@ -267,13 +297,16 @@ int main(int argc, char *argv[], char *envp[]){
       perror("Error: cannot handle SIGUSR1");
       exit(EXIT_FAILURE);
   }
-  
+  if(sigaction(SIGTERM, &susr1, NULL) == -1) {
+      perror("Error: cannot handle SIGTERM");
+      exit(EXIT_FAILURE);
+  }  
   memset(&schld, 0, sizeof(schld));
   schld.sa_handler = sigchld_handler;
   sigemptyset(&schld.sa_mask);
   schld.sa_flags = SA_RESTART | SA_NOCLDSTOP;
   if(sigaction(SIGCHLD, &schld, NULL) == -1) {
-      perror("Error: cannot handle SIGUSR1");
+      perror("Error: cannot handle SIGCHLD");
       exit(EXIT_FAILURE);
   } 
 
@@ -289,14 +322,30 @@ int main(int argc, char *argv[], char *envp[]){
   int status;
   pid_t cpid;
   while(kill_signal_received == 0){
-    if(service_returned_unexpectedly == 1 && one_shot == 0){
-      childpid = run_service(argv,path_i);
-      if(childpid == -1){
-        perror("Failed to start service\n");
-        exit(1);
+    if(service_returned_unexpectedly == 1){
+      if(one_shot){
+        //service finished, maybe successfully, we must handle and finish
+        if(child_exit_status == 0){ // exited successfully
+          service_returned_unexpectedly = 0;
+        }else{
+          fprintf(stderr,"[ %s ] oneshot service returned unexpectedly with code: %i\n",argv[path_i + 1],child_exit_status);
+        }
+        // Set kill_signal_received so it gets out of the loop
+        kill_signal_received = 1;
+      }else{
+        // Service failed and we need to restart
+        childpid = run_service(argv,path_i);
+        if(childpid == -1){
+          perror("Failed to start service\n");
+          exit(1);
+        }
+        service_returned_unexpectedly = 0;
+        child_exit_status = 0;
       }
     }
-    sigsuspend(&sigs);
+    if(kill_signal_received != 0 && service_returned_unexpectedly == 0){
+      sigsuspend(&sigs);
+    }
   }
   
   if(one_shot == 0){
@@ -310,19 +359,46 @@ int main(int argc, char *argv[], char *envp[]){
     kill(-childpid,SIGKILL);
     while((cpid = waitpid(-1,&status,WNOHANG)) > 0);
     //PARENT
-    /*
-      Get CHILD PID
-      Check if it is running, if not call for a restart
-      If user requests stop, send kill signal,
-      Reap orphans, force kill orphans maybe
-    */
+    
   }
   
-  if(set_service_state_down(argv,optind) == -1){
-    perror("Failed to set service state\n");
-    exit(1);
+  int down_state = set_service_state_down(argv,path_i);
+  switch(down_state) {
+    case 0:
+      {
+        break;
+      }
+    case -3:
+      {
+        fprintf(stderr,"Failed to set service state DOWN: Service directory doesn't exist.\n");
+        exit(1);
+        break;
+      }
+    case -2:
+      {
+        fprintf(stderr,"Failed to set service state DOWN: File up doesn't exist.\n");
+        exit(1);
+        break;
+      }
+    case -1:
+      {
+        fprintf(stderr,"Failed to set service state DOWN: Failed to remove up file.\n");
+        exit(1);
+        break;
+      }
+    default:
+      {
+        fprintf(stderr,"Unexpected error setting service DOWN\n");
+        exit(1);
+        break;
+      }
   }
-  return 0;
+  printf("[ %s ] DOWN\n",argv[path_i + 1]);
+  if(child_exit_status != 0){
+    return 1;
+  }else{
+    return 0;
+  }
 }
 
 
