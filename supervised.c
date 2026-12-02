@@ -147,7 +147,8 @@ int run_service(char *argv[],int optnum){
   pid_t mypid = fork();
 
   if(mypid < 0){
-    return -1;
+    fprintf(stderr,"Failed to fork the service\n");
+    _exit(1);
   }
   if(mypid==0){
     //CHILD
@@ -320,7 +321,7 @@ int main(int argc, char *argv[], char *envp[]){
   }
 
   int status;
-  pid_t cpid;
+  pid_t cpid = -5;
   while(kill_signal_received == 0){
     if(service_returned_unexpectedly == 1){
       if(one_shot){
@@ -343,7 +344,7 @@ int main(int argc, char *argv[], char *envp[]){
         child_exit_status = 0;
       }
     }
-    if(kill_signal_received != 0 && service_returned_unexpectedly == 0){
+    if(kill_signal_received == 0 && service_returned_unexpectedly == 0){
       sigsuspend(&sigs);
     }
   }
